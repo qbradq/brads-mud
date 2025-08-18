@@ -11,9 +11,16 @@
             "mode": "auto",
             "env": {
                 "DEBUG": "1",
-                "PORT": "8080"
+                "PORT": "8080",
+                "COOKIE_SECRET": "41833c942a0365b14755283dcd08012d7f29b15bb136ff00afa5571b7c580d4e",
+                "GOOGLE_OID_DISCOVERY": "https://accounts.google.com/.well-known/openid-configuration",
+                "GOOGLE_KEY": "901635894731-a8q0tljjtgpfas59tvds7f8p0115365i.apps.googleusercontent.com",
+                "GOOGLE_SECRET": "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",
+                "GOOGLE_CALLBACK": "http://localhost:8080/auth/google/callback",
+                "GOOGLE_TOKEN": "http://localhost:8080/auth/google/token",
+                "STORAGE_PATH": "./data.db"
             },
             "program": "${workspaceFolder}"
         }
     ]
-    }
+}

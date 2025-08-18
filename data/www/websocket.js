@@ -1,16 +1,15 @@
-onLoad.push(() => {
-    ws = new WebSocket(config.wsURL)
+function websocketInit() {
+    const ws = new WebSocket(config.wsURL)
     ws.onerror = (ev) => {
-        console.log(ev)
+        messageBox("WebSocket Error", ev)
     }
     ws.onclose = (cev) => {
-        console.log(cev)
+        messageBox("WebSocket Closed", "The connection to the server has closed.")
     }
     ws.onopen = (ev) => {
-        console.log(ev)
     }
     ws.onmessage = (ev) => {
-        console.log(ev.data)
+        console.log("message received:", ev.data)
         const idx = ev.data.indexOf("|")
         const pre = ev.data.substr(0, idx)
         const payload = ev.data.substr(idx+1)
@@ -24,4 +23,16 @@ onLoad.push(() => {
             handler(msg)
         }
     }
-})
+    send = (tag, data) => {
+        console.log(tag, data)
+        if (ws.readyState != WebSocket.OPEN) {
+            return
+        }
+        var msg = tag+"|"+JSON.stringify(data)
+        ws.send(msg)
+        console.log("message sent:", msg)
+    }
+}
+
+// send(tag, data) sends the given data to the server with the tag.
+var send;

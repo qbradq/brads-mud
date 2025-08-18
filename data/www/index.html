@@ -4,17 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="ie=edge">
-    <title>HTML 5 Boilerplate</title>
+    <title>Brad's MUD Client</title>
     <link rel="stylesheet" href="style.css">
   </head>
   <body>
-    <div id="body-wrapper">
+    <div id="body-wrapper" hidden="true">
         <div id="app-layout-grid">
             <div id="chat-window" class="panel">
                 <div class="header">Chat</div>
                 <div id="chat-log"></div>
             </div>
-            <input type="text" id="chat-bar" class="panel">
+            <input type="text" placeholder="Type chat here, press enter." id="chat-bar" class="panel">
             <div id="inventory-window" class="panel">
                 <div class="header">Inventory</div>
             </div>
@@ -30,7 +30,47 @@
             <div id="footer" class="panel">Brad's MUD is Copyright &copy; 2025 Norman B. Lancaster</div>
         </div>
     </div>
+    <div id="login-modal" class="modal" hidden="true">
+        <div id="login-modal-panel" class="modal-window panel">
+            <div class="header">Login</div>
+            <div class="body">
+                Brad's MUD uses Google services for user authentication. To
+                play, please <a href="/auth/google">login with your Google
+                account</a>.
+            </div>
+        </div>
+    </div>
+    <div id="name-modal" class="modal" hidden="true">
+        <div id="name-modal-panel" class="modal-window panel">
+            <div class="header">Set Character Name</div>
+            <form>
+                <div class="form-input">
+                    <label for="name-modal-name">Character Name</label>
+                    <input
+                        type="text"
+                        maxlength="32"
+                        name="name-modal-name"
+                        id="name-modal-name">
+                </div>
+                <div class="form-input">
+                    <label></label>
+                    <input type="submit" value="Set Character Name" id="name-modal-submit">
+                </div>
+            </form>
+        </div>
+    </div>
+    <div id="message-modal" class="modal" hidden="true">
+        <div id="message-modal-panel" class="modal-window panel">
+            <div class="header" id="">
+                <span id="message-modal-title">Message</span>
+                <span class="close-button">&times;</span>
+            </div>
+            <div id="message-modal-body">Message</div>
+        </div>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/js-cookie@3.0.5/dist/js.cookie.min.js"></script>
     <script src="index.js"></script>
+    <script src="modals.js"></script>
     <script src="websocket.js"></script>
     <script src="global-chat.js"></script>
   </body>

@@ -1,5 +1,14 @@
 {
     "cSpell.words": [
-        "qbradq"
+        "bbolt",
+        "bytebufferpool",
+        "fasttemplate",
+        "gommon",
+        "isatty",
+        "labstack",
+        "mattn",
+        "qbradq",
+        "securecookie",
+        "valyala"
     ]
 }

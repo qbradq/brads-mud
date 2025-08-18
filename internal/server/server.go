@@ -1,17 +1,23 @@
 package server
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/google/uuid"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/gorilla/sessions"
+	"github.com/labstack/echo-contrib/session"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/labstack/gommon/log"
@@ -19,8 +25,15 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+// Tagger implementations provide an identifying tag.
+type Tagger interface {
+	// Tag returns the tag identifying this message.
+	Tag() string
+}
+
 // MessageHandler is the interface all websocket message handlers implement.
 type MessageHandler interface {
+	Tagger
 	// NewMessageObject returns a new message object for json unmarshaling.
 	NewMessageObject() any
 	// HandleMessage handles the message object and returns any errors.
@@ -34,11 +47,12 @@ var messageHandlers = map[string]MessageHandler{}
 // registerMessageHandler registers the given message handler object with the
 // message prefix. This function will panic if more than one handler is
 // registered for the same prefix.
-func registerMessageHandler(pre string, mh MessageHandler) {
-	if _, found := messageHandlers[pre]; found {
-		panic("duplicate message handler prefix registration for " + pre)
+func registerMessageHandler(mh MessageHandler) {
+	tag := mh.Tag()
+	if _, found := messageHandlers[tag]; found {
+		panic("duplicate message handler tag registration for " + tag)
 	}
-	messageHandlers[pre] = mh
+	messageHandlers[tag] = mh
 }
 
 // wsClient encapsulates the data of a websocket client.
@@ -49,21 +63,31 @@ type wsClient struct {
 	ws *websocket.Conn
 	// msg is the outbound write channel.
 	msg chan string
+	// ses is the secure session cookie that came in on the websocket connection.
+	ses *sessions.Session
+	// r is the storage record associated with this connection.
+	r *StorageRecord
 }
 
 // send sends a message object to the client. Errors are logged and ignored.
-func (c *wsClient) send(pre string, v any) {
+func (c *wsClient) send(v Tagger) {
+	tag := v.Tag()
 	d, err := json.Marshal(v)
 	if err != nil {
 		server.Logger.Error(err)
 		return
 	}
 	select {
-	case c.msg <- pre + "|" + string(d):
+	case c.msg <- tag + "|" + string(d):
 		// Do nothing
 	default:
 		server.Logger.Error("send channel overflow for client " + c.id)
 	}
+}
+
+// close closes the client connection.
+func (c *wsClient) close() {
+	c.ws.Close()
 }
 
 // wsClients is the global collection of active websockets clients.
@@ -99,13 +123,21 @@ var server *echo.Echo
 // serve serves the website and logs any error.
 func serve() {
 	var err error
-	port := os.Getenv("PORT")
+	port := envString("PORT", "8080")
 	// Create the server
 	server = echo.New()
-	server.Use(middleware.Logger())
 	server.Use(middleware.Recover())
+	server.Use(session.Middleware(
+		sessions.NewCookieStore([]byte(envString(
+			"COOKIE_SECRET",
+			"b05df5be95abd07019e8499899ccd556722cac68e8d3df02d5e9b433af704a37"))),
+	))
 	if isDebug {
 		server.Logger.SetLevel(log.DEBUG)
+		server.Logger.SetHeader("{\"time\":\"${time_rfc3339_nano}\",\"level\":\"${level}\",\"prefix\":\"${prefix}\",\"file_line\":\"${long_file}:${line}\"}")
+	} else {
+		server.Logger.SetLevel(log.WARN)
+		server.Logger.SetHeader("{\"time\":\"${time_rfc3339_nano}\",\"level\":\"${level}\",\"prefix\":\"${prefix}\",\"file_line\":\"${long_file}:${line}\"}")
 	}
 	// Select static filesystem
 	var f fs.FS
@@ -132,6 +164,7 @@ func serve() {
 				}
 				return err
 			}
+			defer inf.Close()
 			return c.Stream(
 				http.StatusOK,
 				mime.TypeByExtension(filepath.Ext(p)),
@@ -143,29 +176,68 @@ func serve() {
 	}
 	// Websocket handler
 	server.GET("/ws", func(c echo.Context) error {
+		ses, err := session.Get("session", c)
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		subI, ok := ses.Values["sub"]
+		if !ok {
+			server.Logger.Warn("unauthorized access to /ws")
+			return errors.New("unauthorized access to /ws")
+		}
+		sub := subI.(string)
 		websocket.Handler(func(ws *websocket.Conn) {
 			wsc := &wsClient{
-				id:  uuid.NewString(),
+				id:  sub,
 				ws:  ws,
 				msg: make(chan string, 128),
+				ses: ses,
 			}
 			wscMutex.Lock()
+			if c, duplicate := wsClients[wsc.id]; duplicate {
+				wscMutex.Unlock()
+				server.Logger.Info("duplicate session detected")
+				c.close()
+				return
+			}
 			wsClients[wsc.id] = wsc
 			wscMutex.Unlock()
 			defer func() {
 				wscMutex.Lock()
 				delete(wsClients, wsc.id)
 				wscMutex.Unlock()
-				wsc.ws.Close()
+				wsc.close()
 			}()
+			// Send greeting chat
+			wsc.send(&GlobalChatMessage{
+				Speaker:   "<SYSTEM>",
+				Message:   "Welcome to Brad's MUD!",
+				Timestamp: nowString(),
+			})
+			// Load user data
+			wsc.r, err = storageGetLease(sub)
+			if err != nil {
+				server.Logger.Error(err)
+				return
+			}
+			// Prompt for name if needed
+			if wsc.r.Player.Name == "" {
+				wsc.send(&RenameCharacterMessage{})
+			} else {
+				wsc.send(&DisplayUIMessage{})
+			}
 			// Read loop
 			go func() {
 				for {
 					msg := ""
 					if err := websocket.Message.Receive(ws, &msg); err != nil {
-						server.Logger.Error(err)
+						if !errors.Is(err, io.EOF) {
+							server.Logger.Error(err)
+						}
 						break
 					}
+					server.Logger.Debug(msg)
 					parts := strings.SplitN(msg, "|", 2)
 					if len(parts) != 2 {
 						server.Logger.Error("malformed message")
@@ -186,6 +258,7 @@ func serve() {
 						break
 					}
 				}
+				close(wsc.msg)
 			}()
 			for msg := range wsc.msg {
 				if err := websocket.Message.Send(ws, msg); err != nil {
@@ -193,8 +266,128 @@ func serve() {
 					return
 				}
 			}
+			if err := storageReleaseLease(sub, wsc.r); err != nil {
+				server.Logger.Error(err)
+				return
+			}
 		}).ServeHTTP(c.Response().Writer, c.Request())
 		return nil
+	})
+	// Google auth flow
+	server.GET("/auth/google", func(c echo.Context) error {
+		// Pull Google OpenID discovery doc
+		dd, err := cachedGetGoogleDiscoveryDocument()
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		googleAuthEndpoint := dd["authorization_endpoint"].(string)
+		// Create state and save it to the secure session
+		sBuf := make([]byte, 32)
+		rand.Reader.Read(sBuf)
+		state := base64.StdEncoding.EncodeToString(sBuf)
+		ses, err := session.Get("session", c)
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		ses.Options = &sessions.Options{
+			Path:     "/",
+			MaxAge:   86400 * 7,
+			HttpOnly: true,
+		}
+		clear(ses.Values)
+		ses.Values["state"] = state
+		if err := ses.Save(c.Request(), c.Response().Writer); err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		// Redirect to Google OpenID authorization page
+		params := url.Values{}
+		params.Add("client_id", os.Getenv("GOOGLE_KEY"))
+		params.Add("response_type", "code")
+		params.Add("scope", "openid email")
+		params.Add("redirect_uri", "http://localhost:8080/auth/google/callback")
+		params.Add("state", state)
+		return c.Redirect(http.StatusFound, googleAuthEndpoint+"?"+params.Encode())
+	})
+	server.GET("/auth/google/callback", func(c echo.Context) error {
+		// Pull Google OpenID discovery doc
+		dd, err := cachedGetGoogleDiscoveryDocument()
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		googleTokenEndpoint := dd["token_endpoint"].(string)
+		// Confirm state from secure session
+		ses, err := session.Get("session", c)
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		cs := ses.Values["state"]
+		delete(ses.Values, "state")
+		as := c.QueryParam("state")
+		if cs != as {
+			println("cs:", cs, "as:", as)
+			err := errors.New("the Anti-Forgery State Token did not match for authentication")
+			server.Logger.Error(err)
+			return err
+		}
+		// Exchange code for access token
+		params := url.Values{}
+		params.Add("code", c.QueryParam("code"))
+		params.Add("client_id", os.Getenv("GOOGLE_KEY"))
+		params.Add("client_secret", os.Getenv("GOOGLE_SECRET"))
+		params.Add("redirect_uri", os.Getenv("GOOGLE_CALLBACK"))
+		params.Add("grant_type", "authorization_code")
+		resp, err := http.PostForm(googleTokenEndpoint, params)
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		if resp.StatusCode != 200 {
+			server.Logger.Error(err)
+			return err
+		}
+		d, err := io.ReadAll(resp.Body)
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		at := map[string]any{}
+		if err := json.Unmarshal(d, &at); err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		// Parse and validate JWT token
+		jwtString := at["id_token"].(string)
+		tok, err := jwt.Parse(jwtString, func(t *jwt.Token) (any, error) {
+			if t.Method != jwt.SigningMethodRS256 {
+				err := errors.New("invalid signing method of jwt token string")
+				server.Logger.Error(err)
+				return nil, err
+			}
+			key, err := cachedGetGoogleOIDKey(t.Header["kid"].(string))
+			if err != nil {
+				server.Logger.Error(err)
+				return nil, err
+			}
+			return key, nil
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}))
+		if err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		// Store the subscriber ID in the secure session
+		claims := tok.Claims.(jwt.MapClaims)
+		ses.Values["sub"] = claims["sub"]
+		if err := ses.Save(c.Request(), c.Response().Writer); err != nil {
+			server.Logger.Error(err)
+			return err
+		}
+		// And redirect to the app
+		return c.Redirect(http.StatusFound, "/index.html")
 	})
 	// Index redirect
 	server.GET("/", func(c echo.Context) error {
